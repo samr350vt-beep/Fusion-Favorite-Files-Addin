@@ -76,7 +76,15 @@ API*), run:
 ```sh
 python3 tools/fusion_smoke_test.py            # safe: uses a new, unsaved design
 python3 tools/fusion_smoke_test.py --linked   # also opens a real design (closed unsaved)
+
+# also test a configured design: lists its configurations, checks it is never inserted
+# as an embedded copy, and inserts a non-default configuration into a saved design
+# in the same project (names or lineage URNs)
+python3 tools/fusion_smoke_test.py --configured "My Configured Part" --config-target "Scratch Design"
 ```
+
+If Fusion's MCP server isn't on the default port (after a crash it can move), set
+`FUSION_MCP_URL=http://127.0.0.1:<port>/mcp`.
 
 The test restarts the add-in, which picks up your code changes. It backs up and restores
 your favorites and never saves anything. It needs only the Python standard library.

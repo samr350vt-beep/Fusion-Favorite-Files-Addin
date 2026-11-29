@@ -31,6 +31,10 @@ Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Fav
 **Start with the smoke test: `python3 tools/fusion_smoke_test.py`.** Exit code 0 means every check passed.
 - It restarts the add-in, adds favorites, checks both menu trees, fires the deferred event, inserts into a new unsaved design and undoes it, then checks that stopping the add-in leaves nothing behind.
 - Add `--linked` to also open a real design and test re-opening, the self-insert guard and a linked insert. Add `--folder-id URN` to choose the test data.
+- Add `--configured FILE --config-target DESIGN` to test configured designs. Both designs must be in the same project, for example `--configured "My Configured Part" --config-target "Scratch Design"`.
+  - Names are looked up in the user's favorites first, then in up to 3 folder levels of the project. Lineage URNs also work.
+  - The embedded-copy crash guard is checked with `adsk.fusion.Occurrences.addByInsert` **stubbed out**, after first proving the stub intercepts calls. A regression then fails the test instead of crashing Fusion.
+  - A target that's already open is undone and left open. A target the test opened is closed without saving.
 - It backs up and restores `favorites.json`, closes every document it opened without saving, and re-checks the active document before each undo.
 - When adding a feature, add a check there. Don't write one-off scripts.
 

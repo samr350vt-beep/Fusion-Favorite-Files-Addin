@@ -11,13 +11,18 @@ Server), sends small Python scripts into Fusion, and checks the results:
   5. inserts into a NEW unsaved design -> embedded copy, one undo step
   6. (--linked) opens a real design through the add-in, checks re-open reuses the
      tab, blocks self-insert, does a linked insert, undoes it, closes unsaved
-  7. stops the add-in and checks nothing is left behind, then starts it again
+  7. (--configured FILE --config-target DESIGN) lists the file's configurations,
+     checks it is never inserted as an embedded copy (with addByInsert stubbed
+     out, so a regression can't crash Fusion), inserts it linked into DESIGN as a
+     non-default configuration, and checks a single undo removes it
+  8. stops the add-in and checks nothing is left behind, then starts it again
 
 Your favorites.json is backed up first and restored at the end, and any
 document the test opened is closed WITHOUT saving. Nothing is saved to the cloud.
 
 Usage:
   python3 tools/fusion_smoke_test.py [--linked] [--folder-id URN] [--url URL]
+      [--configured FILE --config-target DESIGN]
 
 Exit code is 0 when every check passes.
 """
@@ -152,6 +157,27 @@ def design_of(doc):
 
 def find_open(file_id):
     return [d for d in app.documents if d.dataFile and d.dataFile.id == file_id]
+
+
+def projects():
+    """Data Panel's active project, then the active document's project.
+    (activeProject raises while the Data Panel is not inside a project.)"""
+    found = []
+    try:
+        found.append(app.data.activeProject)
+    except Exception:
+        pass
+    try:
+        doc = app.activeDocument
+        if doc and doc.dataFile:
+            found.append(doc.dataFile.parentProject)
+    except Exception:
+        pass
+    unique = {}
+    for p in found:
+        if p is not None:
+            unique.setdefault(p.id, p)
+    return list(unique.values())
 '''
 
 
@@ -217,27 +243,6 @@ def body():
 '''
 
 DISCOVER = '''
-def projects():
-    """Data Panel's active project, then the active document's project.
-    (activeProject raises while the Data Panel is not inside a project.)"""
-    found = []
-    try:
-        found.append(app.data.activeProject)
-    except Exception:
-        pass
-    try:
-        doc = app.activeDocument
-        if doc and doc.dataFile:
-            found.append(doc.dataFile.parentProject)
-    except Exception:
-        pass
-    unique = {}
-    for p in found:
-        if p is not None:
-            unique.setdefault(p.id, p)
-    return list(unique.values())
-
-
 def body():
     if ARGS.get('folder_id'):
         folder = app.data.findFolderById(ARGS['folder_id'])
@@ -373,6 +378,126 @@ def body():
     return {'after_undo': count, 'closed': closed}
 '''
 
+CONFIG_RESOLVE = '''
+def resolve(spec):
+    """A lineage URN; else a name matched against the user's saved favorites
+    (including cached folder contents); else a breadth-first search, up to 3
+    folder levels deep, of the active project / active document's project."""
+    if spec.startswith('urn:'):
+        return app.data.findFileById(spec)
+    if spec in ARGS['known']:
+        return app.data.findFileById(ARGS['known'][spec])
+    for project in projects():
+        queue, visited = [(project.rootFolder, 0)], 0
+        while queue and visited < ARGS['scan_limit']:
+            folder, depth = queue.pop(0)
+            visited += 1
+            for f in folder.dataFiles:
+                if f.name == spec:
+                    return f
+            if depth < 3:
+                queue += [(sub, depth + 1) for sub in folder.dataFolders]
+    return None
+
+
+def body():
+    actions = mod('actions')
+    out = {}
+    for key in ('file', 'target'):
+        f = resolve(ARGS[key])
+        out[key] = f and {'id': f.id, 'name': f.name, 'ext': (f.fileExtension or '').lower(),
+                          'project': f.parentProject.id, 'projectName': f.parentProject.name,
+                          'configured': actions._is_configured(f)}
+    if out['file']:
+        out['rows'] = actions.configurations(out['file']['id'])
+    if out['target']:
+        docs = find_open(out['target']['id'])
+        out['target_open'] = bool(docs)
+        out['target_modified'] = bool(docs) and docs[0].isModified
+    return out
+'''
+
+CONFIG_OPEN = '''
+def body():
+    STATE.config_opened = True
+    STATE.config_target = ARGS['target']
+    app.fireCustomEvent('FavFiles_deferredAction',
+                        json.dumps({'action': 'open', 'arg': ARGS['target']}))
+    return {'ok': True}
+'''
+
+CONFIG_INSERT = '''
+def body():
+    actions = mod('actions')
+    doc = find_open(ARGS['target'])[0]
+    STATE.config_doc = doc
+    doc.activate()
+    design = design_of(doc)
+    before = design.rootComponent.occurrences.count
+    with quiet(actions) as msgs:
+        actions.insert(ARGS['file'], ARGS['row'])
+    occs = design.rootComponent.occurrences
+    last = occs.item(occs.count - 1) if occs.count > before else None
+    row = None
+    try:
+        row = last.configurationRow.id if last is not None and last.configurationRow else None
+    except Exception:
+        pass
+    return {'before': before, 'after': occs.count, 'msgs': msgs, 'row': row,
+            'occ': last.name if last is not None else None,
+            'linked': last.isReferencedComponent if last is not None else None,
+            'active_is_test_doc': app.activeDocument == doc}
+'''
+
+CONFIG_FINISH = '''
+def body():
+    doc = STATE.config_doc
+    count = design_of(doc).rootComponent.occurrences.count
+    modified = doc.isModified
+    closed = None
+    if getattr(STATE, 'config_opened', False):
+        closed = doc.close(False)
+        STATE.config_opened = False
+        STATE.config_target = None
+    STATE.config_doc = None
+    return {'after_undo': count, 'modified': modified, 'closed': closed}
+'''
+
+# Inserting a configured design as an embedded copy crashed Fusion, so the guard
+# is checked with Occurrences.addByInsert stubbed out: a regression shows up as a
+# recorded call (test failure) instead of a real insert (possible crash).
+CONFIG_GUARD = '''
+def body():
+    actions = mod('actions')
+    calls = []
+    real = adsk.fusion.Occurrences.addByInsert
+
+    def stub(self, data_file, transform, is_referenced):
+        calls.append(bool(is_referenced))
+        raise RuntimeError('addByInsert stubbed out by the smoke test')
+
+    doc = app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
+    STATE.copy_doc = doc
+    adsk.fusion.Occurrences.addByInsert = stub
+    msgs = []
+    try:
+        # Prove the stub intercepts calls made the way actions.insert makes them.
+        try:
+            design_of(doc).rootComponent.occurrences.addByInsert(None, None, True)
+        except RuntimeError:
+            pass
+        stub_works, calls[:] = calls == [True], []
+        if stub_works:
+            with quiet(actions) as msgs:
+                actions.insert(ARGS['file'])
+    finally:
+        adsk.fusion.Occurrences.addByInsert = real
+        closed = doc.close(False)
+        STATE.copy_doc = None
+    return {'stub_works': stub_works, 'calls': calls, 'msgs': msgs, 'closed': closed,
+            'restored': adsk.fusion.Occurrences.addByInsert is real}
+'''
+
 TEARDOWN = '''
 def body():
     s = addin()
@@ -394,10 +519,13 @@ def body():
                 closed.append(doc.close(False))
             except Exception:
                 pass
-    # A linked target the test opened but never got a handle on.
-    target = getattr(STATE, 'linked_target', None)
-    STATE.linked_target = None
-    if target:
+    # Targets the test opened itself (never documents the user already had open).
+    targets = [getattr(STATE, 'linked_target', None)]
+    if getattr(STATE, 'config_opened', False):
+        targets.append(getattr(STATE, 'config_target', None))
+    STATE.linked_target = STATE.config_target = STATE.config_doc = None
+    STATE.config_opened = False
+    for target in filter(None, targets):
         for doc in find_open(target):
             try:
                 closed.append(doc.close(False))
@@ -530,6 +658,13 @@ def run_tests(mcp: Mcp, store, args, r: Results) -> None:
         r.step('Open + linked insert')
         r.note('skipped (pass --linked to open a real design and test a linked insert)')
 
+    if args.configured and args.config_target:
+        run_configured(mcp, args, r)
+    else:
+        r.step('Configured design')
+        r.note('skipped (pass --configured FILE and --config-target DESIGN, '
+               'both in the same project)')
+
     r.step('Stop / start leaves nothing behind')
     res = fusion(mcp, TEARDOWN)
     r.check(res['defs_after_stop'] == [], 'no command definitions left after stop',
@@ -570,12 +705,81 @@ def run_linked(mcp: Mcp, files, r: Results) -> None:
         r.check(res2['closed'], 'design closed without saving')
 
 
+def run_configured(mcp: Mcp, args, r: Results) -> None:
+    r.step('Configured design (insert chosen configuration, crash guard)')
+    res = fusion(mcp, CONFIG_RESOLVE, {'file': args.configured, 'target': args.config_target,
+                                       'known': args.known_files, 'scan_limit': 150},
+                 read_only=True)
+    cfg, target = res['file'], res['target']
+    if not r.check(cfg is not None, f'found configured file "{args.configured}"'):
+        return
+    if not r.check(target is not None, f'found target design "{args.config_target}"'):
+        return
+    print(f'        file:   {cfg["name"]}  ({cfg["id"]})\n'
+          f'        target: {target["name"]}  ({target["id"]})')
+    if not r.check(cfg['configured'], 'file is a configured design'):
+        return
+    if not r.check(cfg['project'] == target['project'] and target['ext'] == 'f3d'
+                   and target['id'] != cfg['id'],
+                   'target is another Fusion design in the same project',
+                   f'file project "{cfg["projectName"]}", target project "{target["projectName"]}"'):
+        return
+    rows = res['rows']
+    r.check(len(rows) >= 1, f'configurations listed without opening the file: '
+            f'{", ".join(row["name"] for row in rows)}')
+    if not rows:
+        return
+
+    res_guard = fusion(mcp, CONFIG_GUARD, {'file': cfg['id']})
+    r.check(res_guard['restored'], 'addByInsert restored after stubbing')
+    if r.check(res_guard['stub_works'], 'addByInsert stub intercepts calls (guard check is safe)'):
+        r.check(res_guard['calls'] == [] and any('configured design' in m for m in res_guard['msgs']),
+                'never inserts a configured design as an embedded copy (unsaved target refused)',
+                f'addByInsert calls: {res_guard["calls"]}; msgs: {res_guard["msgs"]}')
+
+    if res['target_open']:
+        if res['target_modified']:
+            r.note('skipped insert: the target design is open with unsaved changes')
+            return
+        r.note('target design is already open; it will be undone but left open')
+    else:
+        fusion(mcp, CONFIG_OPEN, {'target': target['id']})
+        count = wait_for(lambda: fusion(mcp, OPEN_COUNT, {'target': target['id']},
+                                        read_only=True)['count'], timeout=120, interval=2)
+        if not r.check(count == 1, 'target design opened'):
+            return
+
+    chosen = rows[-1]  # the last row, so a switch away from the default is exercised
+    res = fusion(mcp, CONFIG_INSERT, {'target': target['id'], 'file': cfg['id'],
+                                      'row': chosen['id']})
+    r.check(res['after'] == res['before'] + 1 and res['linked'] is True and not res['msgs'],
+            f'linked insert ({res["occ"]})',
+            f'{res["before"]} -> {res["after"]}, linked={res["linked"]}, msgs: {res["msgs"]}')
+    r.check(res['row'] == chosen['id'], f'inserted as the chosen configuration "{chosen["name"]}"',
+            f'got row id {res["row"]}')
+    if r.check(res['active_is_test_doc'] and undo_in(mcp, 'config_doc'),
+               'target design is still the active document when undoing'):
+        fin = fusion(mcp, CONFIG_FINISH)
+        r.check(fin['after_undo'] == res['before'],
+                'a single undo removes the insert and the configuration switch',
+                f'occurrences: {res["before"]} before, {fin["after_undo"]} after undo')
+        if fin['closed'] is not None:
+            r.check(fin['closed'], 'target design closed without saving')
+        else:
+            r.check(not fin['modified'], 'target design is unmodified again')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--url', default=DEFAULT_URL, help=f'Fusion MCP URL (default {DEFAULT_URL})')
     parser.add_argument('--folder-id', help='DataFolder id (urn) to use for test data')
     parser.add_argument('--linked', action='store_true',
                         help='also open a real design and test open + linked insert')
+    parser.add_argument('--configured', metavar='FILE',
+                        help='configured design (name or lineage URN) for the configuration check')
+    parser.add_argument('--config-target', metavar='DESIGN',
+                        help='saved design in the same project to insert the configured file into '
+                             '(opened and closed unsaved; if already open it is only undone)')
     args = parser.parse_args()
 
     try:
@@ -592,6 +796,17 @@ def main() -> int:
     if had_file:
         with open(backup_path, 'wb') as f:  # survives a hard kill of this script
             f.write(original)
+
+    # Names -> ids from the user's real favorites, so --configured/--config-target
+    # can be given by name without searching the cloud.
+    args.known_files = {}
+    try:
+        for fav in json.loads(original or b'[]'):
+            entries = [fav] if fav.get('type') == 'file' else fav.get('children') or []
+            for entry in entries:
+                args.known_files.setdefault(entry['name'], entry['id'])
+    except (ValueError, AttributeError, KeyError, TypeError):
+        pass
 
     r = Results()
     try:
