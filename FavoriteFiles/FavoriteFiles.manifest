@@ -1,0 +1,14 @@
+{
+	"autodeskProduct":	"Fusion",
+	"type":	"addin",
+	"id":	"0916062f-f363-4de9-95f6-575864c94a4d",
+	"author":	"samr350vt-beep",
+	"description":	{
+		"":	"Save cloud files and folders as favorites, then open or insert them from a toolbar dropdown."
+	},
+	"version":	"1.0.0",
+	"runOnStartup":	true,
+	"supportedOS":	"windows|mac",
+	"editEnabled":	true,
+	"iconFilename":	"resources/star/32x32@2x.png"
+}
