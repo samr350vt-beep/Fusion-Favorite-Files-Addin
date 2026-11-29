@@ -64,6 +64,7 @@ folder. Use *Refresh Folder Contents* to pick up new files.
 | `FavoriteFiles/store.py` | JSON storage |
 | `tools/make_icons.py` | Regenerates the PNG icons (`python3 tools/make_icons.py`) |
 | `tools/fusion_smoke_test.py` | End-to-end test against a running Fusion |
+| `tools/fusion_harness.py` | Reusable Fusion MCP test harness, including port auto-detection |
 
 Stopping and starting the add-in reloads all of its modules, so code changes take effect
 without restarting Fusion.
@@ -83,8 +84,9 @@ python3 tools/fusion_smoke_test.py --linked   # also opens a real design (closed
 python3 tools/fusion_smoke_test.py --configured "My Configured Part" --config-target "Scratch Design"
 ```
 
-If Fusion's MCP server isn't on the default port (after a crash it can move), set
-`FUSION_MCP_URL=http://127.0.0.1:<port>/mcp`.
+The test finds Fusion's MCP server automatically, even if a crash moved it off its usual
+port 27182. To point Claude Code's `fusion` MCP connection at the current port, run
+`python3 tools/fusion_harness.py register`.
 
 The test restarts the add-in, which picks up your code changes. It backs up and restores
 your favorites and never saves anything. It needs only the Python standard library.

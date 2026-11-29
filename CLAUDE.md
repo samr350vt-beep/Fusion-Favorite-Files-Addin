@@ -40,7 +40,7 @@ Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Fav
 
 The notes below explain how the test works, and help with ad hoc debugging.
 
-- The local Fusion MCP server is at `http://127.0.0.1:27182/mcp` and is registered at local scope as `fusion`.
+- The local Fusion MCP server is normally at `http://127.0.0.1:27182/mcp`, and is registered at local scope as `fusion`. The port can change; see below.
   - `fusion_mcp_execute` with `featureType: "script"` runs Python that defines `run(_context)`. Its output comes back from `print`.
   - Pass `readOnly: true` for scripts that only inspect.
 - **Commands never fire from an MCP script.** Neither `cmdDef.execute()` nor `Commands.Start` triggers handlers.
@@ -52,7 +52,19 @@ The notes below explain how the test works, and help with ad hoc debugging.
 - Modal dialogs (`ui.messageBox`, the cloud pickers) block. In tests, monkeypatch `actions._msg` to capture text instead.
 - Clicks in the real UI (dropdown items, right-click items, pickers) can only be checked by the user.
 - `app.data.activeProject` raises `InternalValidationError` when the Data Panel isn't inside a project. Fall back to `app.activeDocument.dataFile.parentProject`.
-- After a Fusion crash or restart, the MCP server may come up on a **different port** (it came up on 57209 instead of 27182). Find it with `lsof -nP -iTCP -sTCP:LISTEN | grep Autodesk`, then probe `/mcp`. Run the smoke test with `FUSION_MCP_URL=...`.
+- After a Fusion crash or restart, the MCP server may come up on a **different port** (it came up on 57209 instead of 27182).
+  - The smoke test finds the port itself, through `tools/fusion_harness.py`.
+  - If the `fusion` MCP tools fail with ECONNREFUSED, run `python3 tools/fusion_harness.py register` (or `python3 tools/fusion_harness.py url` to only print the URL), then reload Claude Code.
+
+## Test harness
+
+`tools/fusion_harness.py` is a reusable, add-in-independent harness (the maintainer keeps a master copy outside this repo, so keep edits to it generic). It provides:
+- **MCP connection:** `find_mcp_url()` (port auto-detection) and `Mcp`.
+- **Running code in Fusion:** `Fusion.run(body, args, read_only)`, `undo_in(state_attr)` and `restart_addin()`.
+- **Test helpers:** `wait_for`, `preserved_file` and `Results`.
+- **Fusion-side helpers:** `mod()`, `addin()`, `design_of()`, `find_open()`, `projects()` and `stub_method()`.
+
+The smoke test only adds this add-in's own helpers, `quiet()` and `dropdown_trees()`, through `PRELUDE`.
 
 ## Configured designs (configuration tables)
 

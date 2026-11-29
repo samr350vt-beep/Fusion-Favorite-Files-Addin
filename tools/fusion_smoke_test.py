@@ -24,6 +24,9 @@ Usage:
   python3 tools/fusion_smoke_test.py [--linked] [--folder-id URN] [--url URL]
       [--configured FILE --config-target DESIGN]
 
+The Fusion MCP server is found automatically, even if it moved off port 27182
+after a crash (override with --url or $FUSION_MCP_URL).
+
 Exit code is 0 when every check passes.
 """
 
@@ -32,92 +35,17 @@ import importlib.util
 import json
 import os
 import sys
-import textwrap
 import time
-import urllib.error
-import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fusion_harness as fh  # noqa: E402  (stdlib-only)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_URL = os.environ.get('FUSION_MCP_URL', 'http://127.0.0.1:27182/mcp')
-MARK = '@@SMOKE@@'
+ADDIN = 'FavoriteFiles'
 
-
-# ---------------------------------------------------------------- MCP client
-
-class McpError(Exception):
-    pass
-
-
-class Mcp:
-    def __init__(self, url: str):
-        self.url = url
-        self.session = None
-        self._id = 0
-        _, headers = self._post({
-            'jsonrpc': '2.0', 'id': self._next(), 'method': 'initialize',
-            'params': {'protocolVersion': '2025-06-18', 'capabilities': {},
-                       'clientInfo': {'name': 'favfiles-smoke-test', 'version': '1'}}})
-        self.session = headers.get('Mcp-Session-Id')
-        self._post({'jsonrpc': '2.0', 'method': 'notifications/initialized'}, expect_body=False)
-
-    def _next(self) -> int:
-        self._id += 1
-        return self._id
-
-    def _post(self, payload, expect_body=True, timeout=180):
-        headers = {'Content-Type': 'application/json',
-                   'Accept': 'application/json, text/event-stream'}
-        if self.session:
-            headers['Mcp-Session-Id'] = self.session
-        req = urllib.request.Request(self.url, json.dumps(payload).encode(), headers, method='POST')
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode('utf-8', 'replace')
-            resp_headers = resp.headers
-        if not expect_body or not body.strip():
-            return None, resp_headers
-        if 'text/event-stream' in (resp_headers.get('Content-Type') or ''):
-            data = [line[5:].strip() for line in body.splitlines() if line.startswith('data:')]
-            body = data[-1] if data else '{}'
-        msg = json.loads(body)
-        if 'error' in msg:
-            raise McpError(msg['error'])
-        return msg.get('result') or {}, resp_headers
-
-    def call_tool(self, name: str, arguments: dict) -> str:
-        result, _ = self._post({'jsonrpc': '2.0', 'id': self._next(), 'method': 'tools/call',
-                                'params': {'name': name, 'arguments': arguments}})
-        text = ''.join(c.get('text', '') for c in result.get('content', []))
-        if result.get('isError'):
-            raise McpError(text)
-        return text
-
-
-# ---------------------------------------------------------------- Fusion-side helpers
-
+# Add-in specific helpers, on top of the harness prelude (app, ui, STATE, mod(),
+# addin(), design_of(), find_open(), projects(), stub_method()).
 PRELUDE = '''
-import contextlib, json, os, sys
-import adsk.core, adsk.fusion
-
-app = adsk.core.Application.get()
-ui = app.userInterface
-STATE = sys.modules.setdefault('_favfiles_smoke', type(sys)('_favfiles_smoke'))
-
-
-def mod(name=''):
-    suffix = 'FavoriteFiles_py' + ('.' + name if name else '')
-    for key, value in list(sys.modules.items()):
-        if key.endswith(suffix):
-            return value
-    raise RuntimeError('FavoriteFiles add-in is not loaded (no module *' + suffix + ')')
-
-
-def addin():
-    for s in app.scripts.itemsByName('FavoriteFiles'):
-        if s.isAddIn:
-            return s
-    raise RuntimeError('FavoriteFiles add-in is not installed in Fusion')
-
-
 @contextlib.contextmanager
 def quiet(actions):
     """Capture actions._msg text instead of showing modal message boxes."""
@@ -149,91 +77,10 @@ def dropdown_trees():
         dd = parent.controls.itemById('FavFiles_dropdown') if parent else None
         out[loc] = tree(adsk.core.DropDownControl.cast(dd).controls) if dd else None
     return out
-
-
-def design_of(doc):
-    return adsk.fusion.Design.cast(doc.products.itemByProductType('DesignProductType'))
-
-
-def find_open(file_id):
-    return [d for d in app.documents if d.dataFile and d.dataFile.id == file_id]
-
-
-def projects():
-    """Data Panel's active project, then the active document's project.
-    (activeProject raises while the Data Panel is not inside a project.)"""
-    found = []
-    try:
-        found.append(app.data.activeProject)
-    except Exception:
-        pass
-    try:
-        doc = app.activeDocument
-        if doc and doc.dataFile:
-            found.append(doc.dataFile.parentProject)
-    except Exception:
-        pass
-    unique = {}
-    for p in found:
-        if p is not None:
-            unique.setdefault(p.id, p)
-    return list(unique.values())
 '''
-
-
-def fusion(mcp: Mcp, body: str, args=None, read_only=False) -> dict:
-    """Run `body` (which defines body() -> dict) inside Fusion and return its dict."""
-    script = (PRELUDE + f'\nARGS = {args or {}!r}\n' + textwrap.dedent(body)
-              + f'\n\ndef run(_context):\n    print({MARK!r} + json.dumps(body()))\n')
-    text = mcp.call_tool('fusion_mcp_execute', {
-        'featureType': 'script', 'object': {'script': script, 'readOnly': read_only}})
-    try:
-        payload = json.loads(text)
-    except ValueError:
-        payload = {'success': MARK in text, 'message': text}
-    if not payload.get('success'):
-        raise McpError(payload.get('error') or text)
-    message = payload.get('message', '')
-    if MARK not in message:
-        raise McpError('Fusion script returned no result:\n' + message)
-    return json.loads(message.split(MARK, 1)[1].strip().splitlines()[0])
-
-
-ACTIVE_IS = '''
-def body():
-    doc = getattr(STATE, ARGS['attr'], None)
-    return {'ok': doc is not None and app.activeDocument == doc}
-'''
-
-
-def undo_in(mcp: Mcp, state_attr: str) -> bool:
-    """Undo in the test document only. Re-checks the active document right before
-    undoing, so an undo never lands in a design the user switched to."""
-    if not fusion(mcp, ACTIVE_IS, {'attr': state_attr}, read_only=True)['ok']:
-        return False
-    mcp.call_tool('fusion_mcp_update', {'featureType': 'undo'})
-    return True
-
-
-def wait_for(fn, timeout: float, interval: float = 1.0):
-    deadline = time.time() + timeout
-    while True:
-        value = fn()
-        if value or time.time() >= deadline:
-            return value
-        time.sleep(interval)
 
 
 # ---------------------------------------------------------------- Fusion scripts
-
-RESTART = '''
-def body():
-    s = addin()
-    if s.isRunning:
-        s.stop()
-    s.run(True)
-    return {'running': s.isRunning}
-'''
 
 UI_STATE = '''
 def body():
@@ -541,29 +388,6 @@ def body():
 
 # ---------------------------------------------------------------- test runner
 
-class Results:
-    def __init__(self):
-        self.passed = 0
-        self.failed = 0
-
-    @staticmethod
-    def step(title: str) -> None:
-        print(f'\n== {title}')
-
-    def check(self, ok: bool, label: str, detail='') -> bool:
-        if ok:
-            self.passed += 1
-            print(f'  PASS  {label}')
-        else:
-            self.failed += 1
-            print(f'  FAIL  {label}' + (f'\n        {detail}' if detail else ''))
-        return ok
-
-    @staticmethod
-    def note(text: str) -> None:
-        print(f'  note  {text}')
-
-
 def find_node(items, name):
     return next((i for i in items or [] if isinstance(i, dict) and i.get('name') == name), None)
 
@@ -585,12 +409,12 @@ def load_store_module():
     return module
 
 
-def run_tests(mcp: Mcp, store, args, r: Results) -> None:
+def run_tests(fx: fh.Fusion, store, args, r: fh.Results) -> None:
     r.step('Restart add-in')
-    res = fusion(mcp, RESTART)
+    res = fx.restart_addin()
     if not r.check(res['running'], 'add-in is running'):
         return
-    res = fusion(mcp, UI_STATE, read_only=True)
+    res = fx.run(UI_STATE, read_only=True)
     for loc, items in res['trees'].items():
         names = [i if isinstance(i, str) else i['name'] for i in items or []]
         r.check(items is not None and names[:3] == STATIC_TOP,
@@ -600,7 +424,7 @@ def run_tests(mcp: Mcp, store, args, r: Results) -> None:
 
     r.step('Find test data')
     need = 2 if args.linked else 1
-    data = fusion(mcp, DISCOVER, {'folder_id': args.folder_id, 'need': need, 'scan_limit': 60},
+    data = fx.run(DISCOVER, {'folder_id': args.folder_id, 'need': need, 'scan_limit': 60},
                   read_only=True)
     if not r.check(data['folder'] is not None,
                    f'folder with >= {need} .f3d file(s) in project "{data["project"]}"',
@@ -612,10 +436,10 @@ def run_tests(mcp: Mcp, store, args, r: Results) -> None:
 
     # Start from an empty favorites list (the real one is restored afterwards).
     store.save([])
-    fusion(mcp, REBUILD)
+    fx.run(REBUILD)
 
     r.step('Add favorites')
-    res = fusion(mcp, ADD, {'file': file_a['id'], 'folder': folder['id']})
+    res = fx.run(ADD, {'file': file_a['id'], 'folder': folder['id']})
     r.check(res['addFile'] is True, 'add file favorite')
     r.check(res['dupFile'] is False and any('already a favorite' in m for m in res['msgs']),
             'duplicate is rejected with a message', f'msgs: {res["msgs"]}')
@@ -633,40 +457,40 @@ def run_tests(mcp: Mcp, store, args, r: Results) -> None:
                 f'{loc}: folder favorite submenu lists its files', f'got {sub[:6]}')
 
     r.step('Deferred custom event (folder refresh)')
-    fusion(mcp, FIRE_REFRESH, {'folder': folder['id']})
-    count = wait_for(lambda: fusion(mcp, CHILD_COUNT, {'folder': folder['id']},
+    fx.run(FIRE_REFRESH, {'folder': folder['id']})
+    count = fh.wait_for(lambda: fx.run(CHILD_COUNT, {'folder': folder['id']},
                                     read_only=True)['children'], timeout=30)
     r.check(count >= need, 'refresh ran through the custom event and re-cached the folder',
             f'children after 30 s: {count}')
 
     r.step('Insert into a new unsaved design')
-    res = fusion(mcp, INSERT_COPY, {'file': file_a['id']})
+    res = fx.run(INSERT_COPY, {'file': file_a['id']})
     r.check(res['after'] == res['before'] + 1, 'one occurrence inserted',
             f'{res["before"]} -> {res["after"]}; msgs: {res["msgs"]}')
     r.check(res['linked'] is False and any('embedded copy' in m for m in res['msgs']),
             'falls back to an embedded copy with an explanation', f'msgs: {res["msgs"]}')
-    if r.check(res['active_is_test_doc'] and undo_in(mcp, 'copy_doc'),
+    if r.check(res['active_is_test_doc'] and fx.undo_in('copy_doc'),
                'test design is still the active document when undoing'):
-        res = fusion(mcp, CHECK_COPY_UNDO)
+        res = fx.run(CHECK_COPY_UNDO)
         r.check(res['after_undo'] == 0, 'a single undo removes the insert',
                 f'occurrences after undo: {res["after_undo"]}')
         r.check(res['closed'], 'test design closed without saving')
 
     if args.linked:
-        run_linked(mcp, files, r)
+        run_linked(fx, files, r)
     else:
         r.step('Open + linked insert')
         r.note('skipped (pass --linked to open a real design and test a linked insert)')
 
     if args.configured and args.config_target:
-        run_configured(mcp, args, r)
+        run_configured(fx, args, r)
     else:
         r.step('Configured design')
         r.note('skipped (pass --configured FILE and --config-target DESIGN, '
                'both in the same project)')
 
     r.step('Stop / start leaves nothing behind')
-    res = fusion(mcp, TEARDOWN)
+    res = fx.run(TEARDOWN)
     r.check(res['defs_after_stop'] == [], 'no command definitions left after stop',
             f'left: {res["defs_after_stop"]}')
     r.check(all(v is None for v in res['trees_after_stop'].values()),
@@ -674,40 +498,40 @@ def run_tests(mcp: Mcp, store, args, r: Results) -> None:
     r.check(res['running'], 'add-in started again')
 
 
-def run_linked(mcp: Mcp, files, r: Results) -> None:
+def run_linked(fx: fh.Fusion, files, r: fh.Results) -> None:
     r.step('Open + linked insert (real design, closed without saving)')
     file_a, target = files[0], files[1]
     print(f'        opening: {target["name"]}')
-    res = fusion(mcp, OPEN_TARGET, {'target': target['id']})
+    res = fx.run(OPEN_TARGET, {'target': target['id']})
     if res['already_open']:
         r.note('skipped: that design is already open in Fusion; close it and rerun')
         return
-    count = wait_for(lambda: fusion(mcp, OPEN_COUNT, {'target': target['id']},
+    count = fh.wait_for(lambda: fx.run(OPEN_COUNT, {'target': target['id']},
                                     read_only=True)['count'], timeout=120, interval=2)
     if not r.check(count == 1, 'Open (deferred event) opened the design', f'open copies: {count}'):
         return
-    fusion(mcp, REOPEN_TARGET, {'target': target['id']})
+    fx.run(REOPEN_TARGET, {'target': target['id']})
     time.sleep(3)
-    count = fusion(mcp, OPEN_COUNT, {'target': target['id']}, read_only=True)['count']
+    count = fx.run(OPEN_COUNT, {'target': target['id']}, read_only=True)['count']
     r.check(count == 1, 'Open again reuses the existing tab', f'open copies: {count}')
 
-    res = fusion(mcp, LINKED_INSERT, {'target': target['id'], 'file': file_a['id']})
+    res = fx.run(LINKED_INSERT, {'target': target['id'], 'file': file_a['id']})
     r.check(any("can't be inserted into itself" in m for m in res['self_msgs']),
             'self-insert is blocked', f'msgs: {res["self_msgs"]}')
     r.check(res['after'] == res['before'] + 1 and res['linked'] is True,
             f'linked insert (workspace {res["workspace"]})',
             f'{res["before"]} -> {res["after"]}, linked={res["linked"]}, msgs: {res["msgs"]}')
-    if r.check(res['active_is_test_doc'] and undo_in(mcp, 'linked_doc'),
+    if r.check(res['active_is_test_doc'] and fx.undo_in('linked_doc'),
                'opened design is still the active document when undoing'):
-        res2 = fusion(mcp, CHECK_LINKED_UNDO)
+        res2 = fx.run(CHECK_LINKED_UNDO)
         r.check(res2['after_undo'] == res['before'], 'a single undo removes the linked insert',
                 f'occurrences: {res["before"]} before, {res2["after_undo"]} after undo')
         r.check(res2['closed'], 'design closed without saving')
 
 
-def run_configured(mcp: Mcp, args, r: Results) -> None:
+def run_configured(fx: fh.Fusion, args, r: fh.Results) -> None:
     r.step('Configured design (insert chosen configuration, crash guard)')
-    res = fusion(mcp, CONFIG_RESOLVE, {'file': args.configured, 'target': args.config_target,
+    res = fx.run(CONFIG_RESOLVE, {'file': args.configured, 'target': args.config_target,
                                        'known': args.known_files, 'scan_limit': 150},
                  read_only=True)
     cfg, target = res['file'], res['target']
@@ -730,7 +554,7 @@ def run_configured(mcp: Mcp, args, r: Results) -> None:
     if not rows:
         return
 
-    res_guard = fusion(mcp, CONFIG_GUARD, {'file': cfg['id']})
+    res_guard = fx.run(CONFIG_GUARD, {'file': cfg['id']})
     r.check(res_guard['restored'], 'addByInsert restored after stubbing')
     if r.check(res_guard['stub_works'], 'addByInsert stub intercepts calls (guard check is safe)'):
         r.check(res_guard['calls'] == [] and any('configured design' in m for m in res_guard['msgs']),
@@ -743,23 +567,23 @@ def run_configured(mcp: Mcp, args, r: Results) -> None:
             return
         r.note('target design is already open; it will be undone but left open')
     else:
-        fusion(mcp, CONFIG_OPEN, {'target': target['id']})
-        count = wait_for(lambda: fusion(mcp, OPEN_COUNT, {'target': target['id']},
+        fx.run(CONFIG_OPEN, {'target': target['id']})
+        count = fh.wait_for(lambda: fx.run(OPEN_COUNT, {'target': target['id']},
                                         read_only=True)['count'], timeout=120, interval=2)
         if not r.check(count == 1, 'target design opened'):
             return
 
     chosen = rows[-1]  # the last row, so a switch away from the default is exercised
-    res = fusion(mcp, CONFIG_INSERT, {'target': target['id'], 'file': cfg['id'],
+    res = fx.run(CONFIG_INSERT, {'target': target['id'], 'file': cfg['id'],
                                       'row': chosen['id']})
     r.check(res['after'] == res['before'] + 1 and res['linked'] is True and not res['msgs'],
             f'linked insert ({res["occ"]})',
             f'{res["before"]} -> {res["after"]}, linked={res["linked"]}, msgs: {res["msgs"]}')
     r.check(res['row'] == chosen['id'], f'inserted as the chosen configuration "{chosen["name"]}"',
             f'got row id {res["row"]}')
-    if r.check(res['active_is_test_doc'] and undo_in(mcp, 'config_doc'),
+    if r.check(res['active_is_test_doc'] and fx.undo_in('config_doc'),
                'target design is still the active document when undoing'):
-        fin = fusion(mcp, CONFIG_FINISH)
+        fin = fx.run(CONFIG_FINISH)
         r.check(fin['after_undo'] == res['before'],
                 'a single undo removes the insert and the configuration switch',
                 f'occurrences: {res["before"]} before, {fin["after_undo"]} after undo')
@@ -771,7 +595,7 @@ def run_configured(mcp: Mcp, args, r: Results) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--url', default=DEFAULT_URL, help=f'Fusion MCP URL (default {DEFAULT_URL})')
+    parser.add_argument('--url', help='Fusion MCP URL (default: $FUSION_MCP_URL, else auto-detected)')
     parser.add_argument('--folder-id', help='DataFolder id (urn) to use for test data')
     parser.add_argument('--linked', action='store_true',
                         help='also open a real design and test open + linked insert')
@@ -783,54 +607,41 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        mcp = Mcp(args.url)
-    except (urllib.error.URLError, OSError) as e:
-        print(f'Cannot reach the Fusion MCP server at {args.url}: {e}\n'
-              'Is Fusion running with Preferences > General > API > Fusion MCP Server enabled?')
+        fx = fh.Fusion(args.url, addin_name=ADDIN, prelude=PRELUDE)
+    except (fh.FusionHarnessError, OSError) as e:
+        print(f'Cannot reach the Fusion MCP server: {e}')
         return 2
+    print(f'Fusion MCP server: {fx.url}')
 
     store = load_store_module()
-    backup_path = store.PATH + '.smoke-backup'
-    had_file = os.path.exists(store.PATH)
-    original = open(store.PATH, 'rb').read() if had_file else None
-    if had_file:
-        with open(backup_path, 'wb') as f:  # survives a hard kill of this script
-            f.write(original)
-
-    # Names -> ids from the user's real favorites, so --configured/--config-target
-    # can be given by name without searching the cloud.
-    args.known_files = {}
+    r = fh.Results()
     try:
-        for fav in json.loads(original or b'[]'):
-            entries = [fav] if fav.get('type') == 'file' else fav.get('children') or []
-            for entry in entries:
-                args.known_files.setdefault(entry['name'], entry['id'])
-    except (ValueError, AttributeError, KeyError, TypeError):
-        pass
-
-    r = Results()
-    try:
-        run_tests(mcp, store, args, r)
-    except McpError as e:
-        r.check(False, 'Fusion script error', str(e).strip()
-                + '\n        (if a command dialog is open in Fusion, close it and rerun)')
+        with fh.preserved_file(store.PATH) as original:
+            # Names -> ids from the user's real favorites, so --configured and
+            # --config-target can be given by name without searching the cloud.
+            args.known_files = {}
+            try:
+                for fav in json.loads(original or b'[]'):
+                    entries = [fav] if fav.get('type') == 'file' else fav.get('children') or []
+                    for entry in entries:
+                        args.known_files.setdefault(entry['name'], entry['id'])
+            except (ValueError, AttributeError, KeyError, TypeError):
+                pass
+            try:
+                run_tests(fx, store, args, r)
+            except fh.FusionHarnessError as e:
+                r.check(False, 'Fusion script error', str(e).strip()
+                        + '\n        (if a command dialog is open in Fusion, close it and rerun)')
+        print('\nfavorites.json restored')
     finally:
-        if had_file:
-            with open(store.PATH, 'wb') as f:
-                f.write(original)
-            os.remove(backup_path)
-        elif os.path.exists(store.PATH):
-            os.remove(store.PATH)
-        try:
-            closed = fusion(mcp, CLEANUP)['closed']
+        try:  # after the restore, so the menus are rebuilt from the real favorites
+            closed = fx.run(CLEANUP)['closed']
             if closed:
-                print(f'\ncleanup: closed {len(closed)} leftover test document(s) without saving')
+                print(f'cleanup: closed {len(closed)} leftover test document(s) without saving')
         except Exception as e:  # best effort
-            print(f'\ncleanup warning: {e}')
-        print('favorites.json restored')
+            print(f'cleanup warning: {e}')
 
-    print(f'\n{r.passed} passed, {r.failed} failed')
-    return 1 if r.failed else 0
+    return r.summary()
 
 
 if __name__ == '__main__':
