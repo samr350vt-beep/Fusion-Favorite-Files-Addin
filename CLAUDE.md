@@ -26,6 +26,14 @@ Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Fav
 
 ## Testing through the Fusion MCP server
 
+**Start with the smoke test: `python3 tools/fusion_smoke_test.py`.** Exit code 0 means every check passed.
+- It restarts the add-in, adds favorites, checks both menu trees, fires the deferred event, inserts into a new unsaved design and undoes it, then checks that stopping the add-in leaves nothing behind.
+- Add `--linked` to also open a real design and test re-opening, the self-insert guard and a linked insert. Add `--folder-id URN` to choose the test data.
+- It backs up and restores `favorites.json`, closes every document it opened without saving, and re-checks the active document before each undo.
+- When adding a feature, add a check there. Don't write one-off scripts.
+
+The notes below explain how the test works, and help with ad hoc debugging.
+
 - The local Fusion MCP server is at `http://127.0.0.1:27182/mcp` and is registered at local scope as `fusion`.
   - `fusion_mcp_execute` with `featureType: "script"` runs Python that defines `run(_context)`. Its output comes back from `print`.
   - Pass `readOnly: true` for scripts that only inspect.
@@ -37,6 +45,7 @@ Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Fav
   - Output printed before the restart in that same script gets lost, so collect it in a list and print once at the end.
 - Modal dialogs (`ui.messageBox`, the cloud pickers) block. In tests, monkeypatch `actions._msg` to capture text instead.
 - Clicks in the real UI (dropdown items, right-click items, pickers) can only be checked by the user.
+- `app.data.activeProject` raises `InternalValidationError` when the Data Panel isn't inside a project. Fall back to `app.activeDocument.dataFile.parentProject`.
 
 ## Test-data etiquette
 

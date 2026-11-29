@@ -65,6 +65,20 @@ folder. Use *Refresh Folder Contents* to pick up new files.
 | `FavoriteFiles/context_menu.py` | Right-click menu items |
 | `FavoriteFiles/store.py` | JSON storage |
 | `tools/make_icons.py` | Regenerates the PNG icons (`python3 tools/make_icons.py`) |
+| `tools/fusion_smoke_test.py` | End-to-end test against a running Fusion |
 
 Stopping and starting the add-in reloads all of its modules, so code changes take effect
 without restarting Fusion.
+
+### Smoke test
+
+With Fusion running and the **Fusion MCP Server** turned on (*Preferences › General ›
+API*), run:
+
+```sh
+python3 tools/fusion_smoke_test.py            # safe: uses a new, unsaved design
+python3 tools/fusion_smoke_test.py --linked   # also opens a real design (closed unsaved)
+```
+
+The test restarts the add-in, which picks up your code changes. It backs up and restores
+your favorites and never saves anything. It needs only the Python standard library.
