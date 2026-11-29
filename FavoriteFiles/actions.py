@@ -235,8 +235,57 @@ def _active_design():
         return None
 
 
-def insert(file_id: str) -> None:
-    """Insert a file into the active design: linked when possible, else embedded."""
+def _is_configured(df) -> bool:
+    try:
+        return bool(df.isConfiguredDesign)
+    except Exception:
+        return False
+
+
+def configurations(file_id: str) -> list:
+    """[{'id', 'name'}] for a configured design, [] otherwise.
+
+    Reads the configuration table without opening the file (~1 s). The table's
+    activeRow can't be read this way, so callers default to the first row.
+    """
+    df = _find_file(file_id, quiet=True)
+    if df is None or not _is_configured(df):
+        return []
+    try:
+        table = adsk.fusion.ConfigurationTopTable.cast(df.configurationTable)
+        rows = []
+        for row in table.rows:
+            try:
+                if row.isTestRow:
+                    continue
+            except Exception:
+                pass
+            rows.append({'id': row.id, 'name': row.name})
+        return rows
+    except Exception as e:
+        log(f'Could not read configurations of {df.name}: {e}')
+        return []
+
+
+def _switch_configuration(occ, row_id: str, file_name: str) -> None:
+    try:
+        current = occ.configurationRow
+        if current is None or current.id == row_id:
+            return
+        row = current.parentTable.rows.itemById(row_id)
+        if row is None or not occ.switchConfiguration(row):
+            raise RuntimeError('switchConfiguration returned false')
+    except Exception as e:
+        _msg(f'"{file_name}" was inserted, but switching its configuration failed:\n{e}\n\n'
+             'Use Change Configuration on the component instead.')
+
+
+def insert(file_id: str, config_row_id: str = None) -> None:
+    """Insert a file into the active design: linked when possible, else embedded.
+
+    Configured designs are only ever inserted linked: inserting one as an
+    embedded copy crashed Fusion (build 2706) during testing.
+    """
     design = _active_design()
     if not design:
         _msg('Open or switch to a design to insert into.')
@@ -261,13 +310,26 @@ def insert(file_id: str) -> None:
         except Exception:
             same_project = False
 
+    configured = _is_configured(df)
+    if configured and not same_project:
+        why = ('save this design first' if current is None
+               else 'it must be in the same project as this design')
+        _msg(f'"{df.name}" is a configured design, so it can only be inserted as a linked '
+             f'component: {why}.')
+        return
+
     root = design.rootComponent
     occ = None
     if same_project:
         try:
             occ = root.occurrences.addByInsert(df, adsk.core.Matrix3D.create(), True)
-        except Exception:
+        except Exception as e:
+            if configured:
+                _msg(f'Could not insert configured design "{df.name}":\n{e}')
+                return
             occ = None
+    if occ is not None and configured and config_row_id:
+        _switch_configuration(occ, config_row_id, df.name)
     if occ is None:
         try:
             occ = root.occurrences.addByInsert(df, adsk.core.Matrix3D.create(), False)
@@ -332,11 +394,11 @@ def browse_insert(folder_id: str) -> bool:
     return False
 
 
-def insert_pending() -> None:
+def insert_pending(config_row_id: str = None) -> None:
     global pending_insert_id
     file_id, pending_insert_id = pending_insert_id, None
     if file_id:
-        insert(file_id)
+        insert(file_id, config_row_id)
 
 
 # ---------------------------------------------------------------- dispatch

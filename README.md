@@ -35,14 +35,12 @@ opens at that same folder.
 ## Install
 
 1. Clone this repo.
-2. Link (or copy) the `FavoriteFiles` folder into Fusion's add-ins folder:
-   - **macOS**
-     ```sh
-     ln -s "$PWD/FavoriteFiles" ~/Library/Application\ Support/Autodesk/Autodesk\ Fusion\ 360/API/AddIns/FavoriteFiles
-     ```
-   - **Windows**: `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FavoriteFiles`
-3. In Fusion, open **Utilities › Add-Ins › Scripts and Add-Ins**, select **FavoriteFiles**,
-   click **Run**, and tick **Run on Startup**.
+2. In Fusion, open **Utilities › Add-Ins › Scripts and Add-Ins**, click **+**, and choose
+   the repo's `FavoriteFiles` folder.
+3. Select **FavoriteFiles**, click **Run**, and tick **Run on Startup**.
+
+Don't symlink the folder into Fusion's `API/AddIns` directory. Fusion records a symlinked
+add-in under both the link's path and the real path, so it shows up twice.
 
 ## Data
 
