@@ -25,6 +25,10 @@ Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Fav
 - Insert uses the document's Design product even when another workspace, such as Manufacture (CAM), is active.
 - Favorites are stored at `~/Library/Application Support/FavoriteFiles/favorites.json`, keyed by the DataFile lineage ID or the DataFolder ID.
 - **Fusion's API cannot extend the Data Panel's right-click menu.** `markingMenuDisplaying` only covers the canvas and browser. Don't spend time on it.
+- **The API can't navigate the Data Panel to a folder.** `Data.activeFolder` is read-only, with no setter even in the SWIG module. Only `activeHub`, `activeProject` and `isDataPanelVisible` can be set.
+  - Setting `activeProject` returns to the folder **last viewed** in that project, not its root. It does nothing if the project is already active, and switching to another project and back doesn't reset it either (tested on build 2706).
+  - The built-in **Show in Location** command (`ShowInLocationCmd`) doesn't open the folder either (the user tried it by hand).
+  - A *Show Folder* menu item was built and removed for these reasons. Don't re-add it unless Autodesk adds an API for this.
 
 ## Testing through the Fusion MCP server
 
@@ -40,7 +44,7 @@ Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Fav
 
 The notes below explain how the test works, and help with ad hoc debugging.
 
-- The local Fusion MCP server is normally at `http://127.0.0.1:27182/mcp`, and is registered at local scope as `fusion`. The port can change; see below.
+- The local Fusion MCP server is normally at `http://127.0.0.1:27182/mcp`, and is registered at **user scope** as `fusion`, so it works from any folder. The port can change; see below. Re-point it with `python3 tools/fusion_harness.py register --scope user`.
   - `fusion_mcp_execute` with `featureType: "script"` runs Python that defines `run(_context)`. Its output comes back from `print`.
   - Pass `readOnly: true` for scripts that only inspect.
 - **Commands never fire from an MCP script.** Neither `cmdDef.execute()` nor `Commands.Start` triggers handlers.
@@ -54,7 +58,7 @@ The notes below explain how the test works, and help with ad hoc debugging.
 - `app.data.activeProject` raises `InternalValidationError` when the Data Panel isn't inside a project. Fall back to `app.activeDocument.dataFile.parentProject`.
 - After a Fusion crash or restart, the MCP server may come up on a **different port** (it came up on 57209 instead of 27182).
   - The smoke test finds the port itself, through `tools/fusion_harness.py`.
-  - If the `fusion` MCP tools fail with ECONNREFUSED, run `python3 tools/fusion_harness.py register` (or `python3 tools/fusion_harness.py url` to only print the URL), then reload Claude Code.
+  - If the `fusion` MCP tools fail with ECONNREFUSED, compare `claude mcp get fusion` with `python3 tools/fusion_harness.py url`. If they differ, run `python3 tools/fusion_harness.py register --scope user`, then reload Claude Code.
 
 ## Test harness
 
