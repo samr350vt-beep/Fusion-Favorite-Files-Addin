@@ -91,8 +91,8 @@ def _new_def(cmd_id, name, tooltip, action, icon=''):
     return cd
 
 
-def _dyn_def(action: str, target_id: str, name: str, tooltip: str):
-    cmd_id = f'{DYN}{action}_{_h(target_id)}'
+def _dyn_def(action: str, target_id: str, name: str, tooltip: str, key: str = ''):
+    cmd_id = f'{DYN}{key or action}_{_h(target_id)}'
     cd = ui.commandDefinitions.itemById(cmd_id) if cmd_id in _registry else None
     return cd or _new_def(cmd_id, name, tooltip, (action, target_id))
 
@@ -131,7 +131,7 @@ def _sorted(favs: list) -> list:
     return sorted(favs, key=lambda f: (f.get('type') != 'folder', f.get('name', '').lower()))
 
 
-def _file_items(controls, file_id: str, name: str, ext: str, loc: int, removable: bool) -> None:
+def _file_items(controls, file_id: str, name: str, ext: str, loc: int) -> None:
     sub = controls.addDropDown(name, ICON_FILE, f'{DYN}dd{loc}_{_h(file_id)}')
     sub.controls.addCommand(_dyn_def('open', file_id, 'Open', f'Open "{name}".'))
     if actions.is_insertable(ext):
@@ -139,9 +139,8 @@ def _file_items(controls, file_id: str, name: str, ext: str, loc: int, removable
             'insert', file_id, 'Insert into Current Design',
             f'Insert "{name}" into the active design as a linked component '
             '(an embedded copy if it is in a different project).'))
-    if removable:
-        sub.controls.addCommand(_dyn_def('remove', file_id, 'Remove from Favorites',
-                                         f'Remove "{name}" from favorites.'))
+    sub.controls.addCommand(_dyn_def('remove', file_id, 'Remove from Favorites',
+                                     f'Remove "{name}" from favorites.'))
 
 
 def _folder_items(controls, fav: dict, loc: int) -> None:
@@ -160,7 +159,10 @@ def _folder_items(controls, fav: dict, loc: int) -> None:
     if children:
         c.addSeparator(f'{DYN}sep{loc}_{_h(fid)}', '', False)
         for child in children:
-            _file_items(c, child['id'], child['name'], child.get('ext', ''), loc, removable=False)
+            # A plain item, not a submenu: Fusion never delivers clicks from items
+            # nested three levels deep (favorites > folder > file > Open).
+            c.addCommand(_dyn_def('open', child['id'], child['name'],
+                                  f'Open "{child["name"]}".', key='openchild'))
 
 
 def _sync_status():
@@ -206,7 +208,7 @@ def _populate(controls, favs: list, loc: int) -> None:
         if fav.get('type') == 'folder':
             _folder_items(controls, fav, loc)
         else:
-            _file_items(controls, fav['id'], fav['name'], fav.get('ext', ''), loc, removable=True)
+            _file_items(controls, fav['id'], fav['name'], fav.get('ext', ''), loc)
     controls.addSeparator(f'{DYN}sep{loc}_bottom', '', False)
     _sync_items(controls, loc)
 

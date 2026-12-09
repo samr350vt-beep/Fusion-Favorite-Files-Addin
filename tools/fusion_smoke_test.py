@@ -504,8 +504,12 @@ def run_tests(fx: fh.Fusion, store, args, r: fh.Results) -> None:
                 f'{loc}: file favorite submenu', f'got {file_node}')
         folder_node = find_node(items, folder['name'])
         sub = folder_node['items'] if folder_node else []
-        r.check(sub[:4] == FOLDER_ITEMS and find_node(sub, file_a['name']) is not None,
+        files = sub[5:]  # after the four folder commands and the separator
+        r.check(sub[:4] == FOLDER_ITEMS and file_a['name'] in files,
                 f'{loc}: folder favorite submenu lists its files', f'got {sub[:6]}')
+        r.check(bool(files) and all(isinstance(i, str) for i in files),
+                f'{loc}: folder files are plain items (third-level submenus never get clicks)',
+                f'got {files[:3]}')
 
     r.step('Deferred custom event (folder refresh)')
     fx.run(FIRE_REFRESH, {'folder': folder['id']})

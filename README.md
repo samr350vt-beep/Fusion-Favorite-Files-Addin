@@ -16,7 +16,7 @@ computers through OneDrive, Dropbox or any similar synced folder.
   - **Folder favorites** offer:
     - *Open from Folder…* and *Insert from Folder…*, which open the picker at that folder;
     - *Refresh Folder Contents* and *Remove from Favorites*;
-    - every file in the folder, each with *Open* / *Insert*.
+    - every file in the folder: click one to open it (to insert one, use *Insert from Folder…*).
   - **Sync**: share the list between computers (see [Sync between computers](#sync-between-computers)).
 - **Right-click menu** in the canvas or browser:
   - With nothing selected: *Add Design to Favorites* and *Add Design's Folder to Favorites*.
