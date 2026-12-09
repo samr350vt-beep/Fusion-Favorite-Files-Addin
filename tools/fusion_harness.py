@@ -2,8 +2,8 @@
 """fusion_harness: test harness for Autodesk Fusion add-ins, driven through
 Fusion's local MCP server (Preferences > General > API > Fusion MCP Server).
 
-Standard library only. It is not specific to any add-in: copy it
-into an add-in repo's tools/ folder so the repo stays self-contained.
+Standard library only. It is not specific to any add-in: copy it into an add-in
+repo's tools/ folder so the repo stays self-contained.
 
 Command line:
   python3 fusion_harness.py url                  print the Fusion MCP URL (auto-detected)

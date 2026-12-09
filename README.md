@@ -1,7 +1,8 @@
 # Favorite Files – Autodesk Fusion add-in
 
 Keep a list of favorite cloud **files and folders** and open or insert them from a
-toolbar dropdown.
+**★ Favorites** dropdown, in any workspace. Favorites can be shared between your
+computers through OneDrive, Dropbox or any similar synced folder.
 
 ## Features
 
@@ -16,33 +17,37 @@ toolbar dropdown.
     - *Open from Folder…* and *Insert from Folder…*, which open the picker at that folder;
     - *Refresh Folder Contents* and *Remove from Favorites*;
     - every file in the folder, each with *Open* / *Insert*.
-  - **Sync**: share the list between computers through a OneDrive or Dropbox folder
-    (see [Sync between computers](#sync-between-computers)).
+  - **Sync**: share the list between computers (see [Sync between computers](#sync-between-computers)).
 - **Right-click menu** in the canvas or browser:
   - With nothing selected: *Add Design to Favorites* and *Add Design's Folder to Favorites*.
-  - On a linked (externally referenced) component: *Add "<name>" to Favorites* and
+  - On a linked (externally referenced) component: *Add Component Source to Favorites* and
     *Add Component's Folder to Favorites*.
 - **Insert** always tries a **linked** (external reference) insert. If the file is in a
   different project, or the current design hasn't been saved yet, it inserts an embedded
   copy and tells you why. Each insert is a single undo step. Inserting also works while the
   Manufacture workspace is active.
+- **Configured designs**: inserting one asks which configuration you want, then inserts it
+  linked with that configuration in a single undo step.
 - **Open** switches to the tab if the file is already open.
 
-### Data Panel right-click
+## Requirements
 
-Fusion's API doesn't let add-ins add items to the Data Panel's right-click menu. Instead,
-browse to a folder in the Data Panel, then choose **★ › Add Favorite File…**. The picker
-opens at that same folder.
+- Autodesk Fusion on Windows or macOS, signed in to a hub with cloud files (the add-in
+  works on files stored in Fusion's cloud, not on local files).
+- Nothing else to install. The add-in uses only Python and Fusion's own API.
 
 ## Install
 
-1. Clone this repo.
+1. Download this repo (**Code › Download ZIP**, then unzip it) or clone it:
+   `git clone https://github.com/samr350vt-beep/Fusion-Favorite-Files-Addin.git`
 2. In Fusion, open **Utilities › Add-Ins › Scripts and Add-Ins**, click **+**, and choose
-   the repo's `FavoriteFiles` folder.
+   the repo's `FavoriteFiles` folder (the inner one that contains `FavoriteFiles.py`).
 3. Select **FavoriteFiles**, click **Run**, and tick **Run on Startup**.
 
 Don't symlink the folder into Fusion's `API/AddIns` directory. Fusion records a symlinked
 add-in under both the link's path and the real path, so it shows up twice.
+
+To update, pull or download the new version, then stop and run the add-in again.
 
 ## Data
 
@@ -78,6 +83,20 @@ similar client shares between your computers. Do the same on each computer.
 Favorites are keyed by Fusion cloud IDs, so each computer needs to be signed in to an
 Autodesk account that can reach the same hub.
 
+## Limitations
+
+- **Only Fusion designs (`.f3d`) can be inserted.** Other file types (for example `.step`
+  or `.f2d`) can be opened but not inserted.
+- **No right-click item in the Data Panel.** Fusion's API doesn't let add-ins extend that
+  menu. Instead, browse to a folder in the Data Panel, then choose **★ › Add Favorite
+  File…**. The picker opens at that same folder.
+- **No "show in Data Panel".** The API can't navigate the Data Panel to a folder, so the
+  add-in can open files but not reveal where they live.
+- **Configured designs** can only be inserted as linked components, so the target design
+  must be saved and in the same project.
+- Developed and tested on Fusion build 2706. Other builds should work but haven't been
+  tried.
+
 ## Development
 
 | Path | Purpose |
@@ -109,9 +128,19 @@ python3 tools/fusion_smoke_test.py --linked   # also opens a real design (closed
 python3 tools/fusion_smoke_test.py --configured "My Configured Part" --config-target "Scratch Design"
 ```
 
+If no project is active in Fusion, add `--folder-id URN` with a folder that holds a `.f3d`
+file. On Windows, use Fusion's bundled Python (under
+`%LOCALAPPDATA%\Autodesk\webdeploy\production\<build>\Python\python.exe`) if `python3`
+isn't installed.
+
 The test finds Fusion's MCP server automatically, even if a crash moved it off its usual
 port 27182. To point Claude Code's `fusion` MCP connection at the current port, run
 `python3 tools/fusion_harness.py register`.
 
 The test restarts the add-in, which picks up your code changes. It backs up and restores
-your favorites and never saves anything. It needs only the Python standard library.
+your favorites and sync setting, and never saves anything to the cloud. It needs only the
+Python standard library.
+
+## License
+
+[MIT](LICENSE)

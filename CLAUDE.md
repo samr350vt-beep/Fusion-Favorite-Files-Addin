@@ -88,7 +88,7 @@ The smoke test only adds this add-in's own helpers, `quiet()` and `dropdown_tree
 
 ## Test-data etiquette
 
-The active hub and project hold **real files that matter to someone**. When testing insert or open:
+The active hub and project may hold **real files that matter to someone**. When testing insert or open:
 - undo every change (`fusion_mcp_update` undo), and close any document you opened with `doc.close(False)`. Never save.
 - remove any test favorites you added from `favorites.json` before finishing.
 - prefer an empty Untitled design as the insert target. Note that Fusion auto-closes an empty Untitled tab when another document opens.
