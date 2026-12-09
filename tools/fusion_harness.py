@@ -379,7 +379,8 @@ def _claude_cli() -> str:
     if found:
         return found
     bundled = glob.glob(os.path.expanduser(
-        '~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude'))
+        '~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude'
+        + ('.exe' if sys.platform == 'win32' else '')))
     if bundled:
         return max(bundled, key=os.path.getmtime)
     raise FusionHarnessError('Claude Code CLI not found (not on PATH or in the VS Code extension).')
