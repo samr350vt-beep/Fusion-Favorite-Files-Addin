@@ -23,7 +23,12 @@ Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Fav
 - `FavoriteFiles.py` reloads its submodules with `importlib.reload`, so stopping and starting the add-in picks up code changes without restarting Fusion.
 - `actions.run()` returns True when the favorites list changed. The dispatcher then calls `menu.rebuild()`, which keeps `actions` free of any import of `menu`.
 - Insert uses the document's Design product even when another workspace, such as Manufacture (CAM), is active.
-- Favorites are stored at `~/Library/Application Support/FavoriteFiles/favorites.json`, keyed by the DataFile lineage ID or the DataFolder ID.
+- Favorites are stored at `~/Library/Application Support/FavoriteFiles/favorites.json` (Windows: `%APPDATA%\FavoriteFiles`), keyed by the DataFile lineage ID or the DataFolder ID.
+- **Sync folder.** *Sync › Choose Sync Folder…* moves `favorites.json` into a folder shared by OneDrive or similar. Always get the file's location from `store.path()`, never a cached constant.
+  - The choice is kept in `%LOCALAPPDATA%\FavoriteFilesConfig\settings.json` (macOS: `~/Library/Application Support/FavoriteFilesConfig`). That is deliberately **not** inside any synced folder, because the path differs per computer.
+  - `store.load()` lets `OSError` propagate. Don't return `[]` for an unreadable file: the next `add()` would overwrite a synced file that just hasn't downloaded yet. `menu.rebuild()` catches it and keeps the old menu.
+  - A watcher thread polls the file's mtime and size every 5 s and calls only `app.fireCustomEvent` with `fileChanged`. The deferred handler rebuilds only when `menu.is_stale()`. Don't call the Fusion API from the thread.
+  - The user's own Windows machine also has a manual junction from `%APPDATA%\FavoriteFiles` to the OneDrive folder. Both routes end at the same file, and `store.same_file` keeps them from copying a file onto itself.
 - **Fusion's API cannot extend the Data Panel's right-click menu.** `markingMenuDisplaying` only covers the canvas and browser. Don't spend time on it.
 - **The API can't navigate the Data Panel to a folder.** `Data.activeFolder` is read-only, with no setter even in the SWIG module. Only `activeHub`, `activeProject` and `isDataPanelVisible` can be set.
   - Setting `activeProject` returns to the folder **last viewed** in that project, not its root. It does nothing if the project is already active, and switching to another project and back doesn't reset it either (tested on build 2706).
@@ -33,6 +38,9 @@ Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Fav
 ## Testing through the Fusion MCP server
 
 **Start with the smoke test: `python3 tools/fusion_smoke_test.py`.** Exit code 0 means every check passed.
+- **On Windows there's no `python3` on PATH** (only the Microsoft Store stub). Use Fusion's bundled interpreter: `%LOCALAPPDATA%\Autodesk\webdeploy\production\<hash>\Python\python.exe`.
+- With no project active in Fusion, pass `--folder-id` (any folder id from `favorites.json` that holds a `.f3d`).
+- It also exercises the sync folder with temporary folders and a faked folder dialog. It restores the sync setting and both favorites files afterwards.
 - It restarts the add-in, adds favorites, checks both menu trees, fires the deferred event, inserts into a new unsaved design and undoes it, then checks that stopping the add-in leaves nothing behind.
 - Add `--linked` to also open a real design and test re-opening, the self-insert guard and a linked insert. Add `--folder-id URN` to choose the test data.
 - Add `--configured FILE --config-target DESIGN` to test configured designs. Both designs must be in the same project, for example `--configured "My Configured Part" --config-target "Scratch Design"`.

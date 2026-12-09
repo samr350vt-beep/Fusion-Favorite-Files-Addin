@@ -62,6 +62,7 @@ STATIC = {
 
 _registry = {}
 _created_handler = None
+_shown = None  # the favorites the menus were last built from (None before the first build)
 
 
 def _h(text: str) -> str:
@@ -162,6 +163,37 @@ def _folder_items(controls, fav: dict, loc: int) -> None:
             _file_items(c, child['id'], child['name'], child.get('ext', ''), loc, removable=False)
 
 
+def _sync_status():
+    """(label, tooltip) describing where favorites are stored."""
+    folder = store.sync_folder()
+    if not folder:
+        return 'Not syncing (this computer only)', f'Favorites are stored in {store.default_dir()}'
+    tail = folder if len(folder) <= 40 else '…' + folder[-39:]
+    if not os.path.isdir(folder):
+        return f'Sync folder not found: {tail}', f'{folder} is not available right now.'
+    return f'Syncing: {tail}', f'Favorites are shared through {folder}'
+
+
+def _sync_items(controls, loc: int) -> None:
+    sub = controls.addDropDown('Sync', ICON_FOLDER, f'{DYN}ddsync{loc}')
+    label, tip = _sync_status()
+    status = _dyn_def('none', 'syncStatus', label, tip)
+    status.controlDefinition.isEnabled = False
+    sub.controls.addCommand(status)
+    sub.controls.addCommand(_dyn_def(
+        'chooseSync', 'sync', 'Choose Sync Folder…',
+        'Store favorites in a folder shared by OneDrive, Dropbox or similar, '
+        'to use the same list on several computers.'))
+    if store.sync_folder():
+        sub.controls.addCommand(_dyn_def(
+            'stopSync', 'sync', 'Stop Syncing',
+            'Go back to a favorites file on this computer only.'))
+    sub.controls.addCommand(_dyn_def(
+        'reload', 'sync', 'Reload Favorites',
+        'Re-read the favorites file now (changes from other computers are also picked up '
+        'automatically).'))
+
+
 def _populate(controls, favs: list, loc: int) -> None:
     for cmd_id in (PREFIX + 'addFile', PREFIX + 'addFolder', PREFIX + 'addCurrent'):
         controls.addCommand(command_def(cmd_id))
@@ -170,12 +202,13 @@ def _populate(controls, favs: list, loc: int) -> None:
         empty = _dyn_def('none', 'empty', 'No favorites yet', 'Use the Add commands above.')
         empty.controlDefinition.isEnabled = False
         controls.addCommand(empty)
-        return
     for fav in favs:
         if fav.get('type') == 'folder':
             _folder_items(controls, fav, loc)
         else:
             _file_items(controls, fav['id'], fav['name'], fav.get('ext', ''), loc, removable=True)
+    controls.addSeparator(f'{DYN}sep{loc}_bottom', '', False)
+    _sync_items(controls, loc)
 
 
 def _delete_defs(prefix: str) -> None:
@@ -189,12 +222,31 @@ def _delete_defs(prefix: str) -> None:
         _registry.pop(cmd_id, None)
 
 
+def _load_for_menu() -> list:
+    """The favorites to show. If the file can't be read (for example a sync client
+    hasn't downloaded it yet) keep showing what we had instead of an empty list."""
+    global _shown
+    try:
+        _shown = store.load()
+    except OSError as e:
+        actions.log(f"Couldn't read favorites file, keeping the current menu: {e}")
+    return _shown or []
+
+
+def is_stale() -> bool:
+    """True when the favorites file no longer matches what the menus show."""
+    try:
+        return store.load() != _shown
+    except OSError:
+        return False
+
+
 def rebuild() -> None:
     dropdowns = _dropdowns()
     for dd in dropdowns:
         _clear(dd.controls)
     _delete_defs(DYN)
-    favs = _sorted(store.load())
+    favs = _sorted(_load_for_menu())
     for loc, dd in enumerate(dropdowns):
         _populate(dd.controls, favs, loc)
 

@@ -16,6 +16,8 @@ toolbar dropdown.
     - *Open from Folder…* and *Insert from Folder…*, which open the picker at that folder;
     - *Refresh Folder Contents* and *Remove from Favorites*;
     - every file in the folder, each with *Open* / *Insert*.
+  - **Sync**: share the list between computers through a OneDrive or Dropbox folder
+    (see [Sync between computers](#sync-between-computers)).
 - **Right-click menu** in the canvas or browser:
   - With nothing selected: *Add Design to Favorites* and *Add Design's Folder to Favorites*.
   - On a linked (externally referenced) component: *Add "<name>" to Favorites* and
@@ -53,15 +55,38 @@ Files are saved by their lineage ID, so a favorite always opens the **latest ver
 even after the file is renamed or moved. Folder contents are cached when you add the
 folder. Use *Refresh Folder Contents* to pick up new files.
 
+### Sync between computers
+
+Choose **★ › Sync › Choose Sync Folder…** and pick a folder that OneDrive, Dropbox or a
+similar client shares between your computers. Do the same on each computer.
+
+- The first computer copies its favorites into the folder. If the folder already holds a
+  different list, you're asked, then both lists are merged. Nothing is deleted, and the
+  old local file stays where it was.
+- Changes made on another computer appear in the menu within a few seconds. **Sync ›
+  Reload Favorites** forces a re-read.
+- **Sync › Stop Syncing** goes back to a local file and keeps the current list.
+- Set the folder to **keep files on this device** (OneDrive: *Always keep on this
+  device*), so the file is always readable. If it can't be read, the menu keeps what it
+  shows and edits fail with an error instead of overwriting the shared file.
+- The folder choice is stored per computer, in `%LOCALAPPDATA%\FavoriteFilesConfig` on
+  Windows or `~/Library/Application Support/FavoriteFilesConfig` on macOS, outside the
+  synced folder.
+- Don't edit on two computers at the same moment: the file isn't merged line by line, so
+  the later save wins.
+
+Favorites are keyed by Fusion cloud IDs, so each computer needs to be signed in to an
+Autodesk account that can reach the same hub.
+
 ## Development
 
 | Path | Purpose |
 | --- | --- |
 | `FavoriteFiles/FavoriteFiles.py` | Entry point (`run`/`stop`), event handlers, command dispatch |
 | `FavoriteFiles/menu.py` | Builds the dropdowns and owns the command registry |
-| `FavoriteFiles/actions.py` | Open, insert, add, remove and refresh logic |
+| `FavoriteFiles/actions.py` | Open, insert, add, remove, refresh and sync logic |
 | `FavoriteFiles/context_menu.py` | Right-click menu items |
-| `FavoriteFiles/store.py` | JSON storage |
+| `FavoriteFiles/store.py` | JSON storage and the sync-folder setting |
 | `tools/make_icons.py` | Regenerates the PNG icons (`python3 tools/make_icons.py`) |
 | `tools/fusion_smoke_test.py` | End-to-end test against a running Fusion |
 | `tools/fusion_harness.py` | Reusable Fusion MCP test harness, including port auto-detection |

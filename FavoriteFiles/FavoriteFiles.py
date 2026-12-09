@@ -14,6 +14,7 @@ Execution model:
 
 import importlib
 import json
+import threading
 import traceback
 
 import adsk.core
@@ -32,6 +33,7 @@ CUSTOM_EVENT_ID = 'FavFiles_deferredAction'
 
 _handlers = []
 _custom_event = None
+_watcher = None
 
 
 def _report(where: str) -> None:
@@ -120,10 +122,41 @@ class _DeferredHandler(adsk.core.CustomEventHandler):
     def notify(self, args: adsk.core.CustomEventArgs):
         try:
             data = json.loads(args.additionalInfo)
-            if actions.run(data.get('action'), data.get('arg')):
+            action = data.get('action')
+            if action == 'fileChanged':  # sent by the watcher thread
+                if menu.is_stale():
+                    menu.rebuild()
+            elif actions.run(action, data.get('arg')):
                 menu.rebuild()
         except Exception:
             _report('deferred action')
+
+
+POLL_SECONDS = 5
+
+
+class _Watcher(threading.Thread):
+    """Notices favorites.json changing (another computer's edit arriving through
+    the sync client) and asks the main thread to reload. Only fireCustomEvent is
+    called from here; everything else happens in the deferred handler."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self._stop_event = threading.Event()
+        self._last = store.signature()
+
+    def run(self):
+        while not self._stop_event.wait(POLL_SECONDS):
+            try:
+                sig = store.signature()
+                if sig != self._last:
+                    self._last = sig
+                    app.fireCustomEvent(CUSTOM_EVENT_ID, json.dumps({'action': 'fileChanged'}))
+            except Exception:
+                pass
+
+    def stop(self):
+        self._stop_event.set()
 
 
 class _MarkingMenuHandler(adsk.core.MarkingMenuEventHandler):
@@ -141,7 +174,7 @@ _marking_menu_handler = _MarkingMenuHandler()
 
 
 def run(_context: str):
-    global _custom_event
+    global _custom_event, _watcher
     try:
         try:
             app.unregisterCustomEvent(CUSTOM_EVENT_ID)
@@ -155,14 +188,19 @@ def run(_context: str):
 
         _handlers[:] = [_execute_handler, _created_handler, _deferred_handler,
                         _marking_menu_handler]
-        actions.log(f'Started. Favorites file: {store.PATH}')
+        _watcher = _Watcher()
+        _watcher.start()
+        actions.log(f'Started. Favorites file: {store.path()}')
     except Exception:
         _report('startup')
 
 
 def stop(_context: str):
-    global _custom_event
+    global _custom_event, _watcher
     try:
+        if _watcher:
+            _watcher.stop()
+            _watcher = None
         try:
             ui.markingMenuDisplaying.remove(_marking_menu_handler)
         except Exception:

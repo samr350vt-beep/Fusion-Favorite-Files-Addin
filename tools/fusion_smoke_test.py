@@ -15,7 +15,10 @@ Server), sends small Python scripts into Fusion, and checks the results:
      checks it is never inserted as an embedded copy (with addByInsert stubbed
      out, so a regression can't crash Fusion), inserts it linked into DESIGN as a
      non-default configuration, and checks a single undo removes it
-  8. stops the add-in and checks nothing is left behind, then starts it again
+  8. sync folder: switches storage to a temporary folder (with the folder picker
+     faked), checks a change written there by "another computer" shows up in the
+     menus by itself, stops syncing, and checks different lists are merged
+  9. stops the add-in and checks nothing is left behind, then starts it again
 
 Your favorites.json is backed up first and restored at the end, and any
 document the test opened is closed WITHOUT saving. Nothing is saved to the cloud.
@@ -31,10 +34,13 @@ Exit code is 0 when every check passes.
 """
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -345,6 +351,51 @@ def body():
             'restored': adsk.fusion.Occurrences.addByInsert is real}
 '''
 
+# Runs a sync action with the folder picker and message boxes replaced by a fake
+# that "picks" ARGS['folder'] and answers Yes, so nothing modal appears.
+SYNC_FLOW = '''
+class _Dlg:
+    title = ''
+    initialDirectory = ''
+
+    def __init__(self, folder):
+        self.folder = folder
+
+    def showDialog(self):
+        return adsk.core.DialogResults.DialogOK
+
+
+class _FakeUI:
+    def __init__(self, folder):
+        self.folder, self.boxes = folder, []
+
+    def createFolderDialog(self):
+        return _Dlg(self.folder)
+
+    def messageBox(self, text, *rest):
+        self.boxes.append(text)
+        return adsk.core.DialogResults.DialogYes
+
+
+def body():
+    actions, store, menu = mod('actions'), mod('store'), mod('menu')
+    real_ui, fake = actions.ui, _FakeUI(ARGS.get('folder'))
+    actions.ui = fake
+    try:
+        changed = actions.run(ARGS['action'], None)
+    finally:
+        actions.ui = real_ui
+    menu.rebuild()
+    return {'changed': changed, 'boxes': fake.boxes, 'sync': store.sync_folder(),
+            'path': store.path(), 'ids': [f['id'] for f in store.load()],
+            'trees': dropdown_trees()}
+'''
+
+TREES = '''
+def body():
+    return {'trees': dropdown_trees()}
+'''
+
 TEARDOWN = '''
 def body():
     s = addin()
@@ -489,6 +540,8 @@ def run_tests(fx: fh.Fusion, store, args, r: fh.Results) -> None:
         r.note('skipped (pass --configured FILE and --config-target DESIGN, '
                'both in the same project)')
 
+    run_sync(fx, store, r)
+
     r.step('Stop / start leaves nothing behind')
     res = fx.run(TEARDOWN)
     r.check(res['defs_after_stop'] == [], 'no command definitions left after stop',
@@ -496,6 +549,89 @@ def run_tests(fx: fh.Fusion, store, args, r: fh.Results) -> None:
     r.check(all(v is None for v in res['trees_after_stop'].values()),
             'no dropdowns left after stop', f'{res["trees_after_stop"]}')
     r.check(res['running'], 'add-in started again')
+
+
+def sync_items(res):
+    """{location: item names of the Sync submenu} from a script result's trees."""
+    out = {}
+    for loc, items in res['trees'].items():
+        node = find_node(items, 'Sync')
+        out[loc] = node['items'] if node else None
+    return out
+
+
+def same_path(a, b) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def run_sync(fx: fh.Fusion, store, r: fh.Results) -> None:
+    r.step('Sync folder (temporary folders; settings and favorites restored afterwards)')
+    a, b = [{'id': '1'}, {'id': '2'}], [{'id': '2', 'name': 'dup'}, {'id': '3'}]
+    merged = store.merge(a, b)
+    r.check([f['id'] for f in merged] == ['1', '2', '3'] and merged[1] is a[1],
+            'merge keeps existing entries and appends new ones')
+
+    base = tempfile.mkdtemp(prefix='favfiles_sync_test_')
+    orig_sync = store.sync_folder()
+    remote_entry = {'id': 'urn:favfiles:test:remote', 'type': 'file', 'ext': 'f3d', 'added': 0,
+                    'name': 'Remote Test Favorite'}
+    try:
+        local_ids = [f['id'] for f in store.load()]
+
+        # 1. An empty folder gets this computer's favorites.
+        d1 = os.path.join(base, 'empty')
+        os.makedirs(d1)
+        res = fx.run(SYNC_FLOW, {'action': 'chooseSync', 'folder': d1})
+        r.check(res['changed'] and res['sync'] and same_path(res['sync'], d1)
+                and same_path(res['path'], os.path.join(d1, store.FILE)),
+                'choosing an empty folder switches storage to it', f'got {res["sync"]}, {res["path"]}')
+        copied = store.read_file(os.path.join(d1, store.FILE))
+        r.check(copied is not None and [f['id'] for f in copied] == local_ids == res['ids'],
+                'this computer\'s favorites were copied there', f'{res["ids"]} vs {local_ids}')
+        r.check(len(res['boxes']) == 1 and 'sync through' in res['boxes'][0], 'success message shown',
+                f'boxes: {res["boxes"]}')
+        for loc, items in sync_items(res).items():
+            r.check(bool(items) and items[0].startswith('Syncing: ') and items[1:] == [
+                'Choose Sync Folder…', 'Stop Syncing', 'Reload Favorites'],
+                f'{loc}: Sync submenu while syncing', f'got {items}')
+
+        # 2. An edit arriving from "another computer" shows up without any action here.
+        remote = store.read_file(os.path.join(d1, store.FILE)) + [remote_entry]
+        store._write_json(os.path.join(d1, store.FILE), remote)
+
+        def shown():
+            trees = fx.run(TREES, read_only=True)['trees']
+            return all(find_node(items, 'Remote Test Favorite') for items in trees.values())
+
+        r.check(fh.wait_for(shown, timeout=30, interval=2),
+                'a change made by another computer appears in the menus on its own')
+
+        # 3. Stop syncing: back to the local file, list kept.
+        res = fx.run(SYNC_FLOW, {'action': 'stopSync'})
+        r.check(res['changed'] and res['sync'] is None and same_path(res['path'], store.default_path()),
+                'stop syncing goes back to the local favorites file', f'got {res["sync"]}, {res["path"]}')
+        r.check(remote_entry['id'] in res['ids'], 'favorites kept after stopping')
+        for loc, items in sync_items(res).items():
+            r.check(bool(items) and items[0].startswith('Not syncing')
+                    and 'Stop Syncing' not in items,
+                    f'{loc}: Sync submenu when not syncing', f'got {items}')
+
+        # 4. A folder with different favorites: asks, then merges both lists.
+        d2 = os.path.join(base, 'other')
+        os.makedirs(d2)
+        other = {'id': 'urn:favfiles:test:other', 'type': 'file', 'ext': 'f3d', 'added': 0,
+                 'name': 'Other Computer Favorite'}
+        store._write_json(os.path.join(d2, store.FILE), [other])
+        res = fx.run(SYNC_FLOW, {'action': 'chooseSync', 'folder': d2})
+        r.check(any('Merge' in box for box in res['boxes']), 'asks before merging different lists',
+                f'boxes: {res["boxes"]}')
+        r.check(res['ids'][0] == other['id'] and set(res['ids']) == set(local_ids) | {
+            other['id'], remote_entry['id']}, 'merged list holds both computers\' favorites',
+                f'got {res["ids"]}')
+    finally:
+        store.set_sync_folder(orig_sync)  # setting only; the favorites file is restored by the caller
+        shutil.rmtree(base, ignore_errors=True)
+        fx.run(REBUILD)
 
 
 def run_linked(fx: fh.Fusion, files, r: fh.Results) -> None:
@@ -616,7 +752,11 @@ def main() -> int:
     store = load_store_module()
     r = fh.Results()
     try:
-        with fh.preserved_file(store.PATH) as original:
+        with contextlib.ExitStack() as stack:
+            original = stack.enter_context(fh.preserved_file(store.path()))
+            # The local default file is backed up too: the sync checks write to it.
+            if not store.same_file(store.default_path(), store.path()):
+                stack.enter_context(fh.preserved_file(store.default_path()))
             # Names -> ids from the user's real favorites, so --configured and
             # --config-target can be given by name without searching the cloud.
             args.known_files = {}

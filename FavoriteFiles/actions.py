@@ -6,6 +6,7 @@ caller can rebuild the menus. `insert()` is called directly from a command's
 execute handler so the insert is a single undo step.
 """
 
+import os
 import time
 
 import adsk.core
@@ -201,6 +202,94 @@ def refresh_folder(folder_id: str) -> bool:
         return False
     store.update(folder_id, name=folder.name, children=_list_children(folder))
     log(f'Refreshed folder: {folder.name}')
+    return True
+
+
+# ---------------------------------------------------------------- syncing
+
+def _count(n: int) -> str:
+    return f'{n} favorite{"" if n == 1 else "s"}'
+
+
+def _ids(favs: list) -> set:
+    return {f.get('id') for f in favs}
+
+
+def _same_folder(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def choose_sync_folder() -> bool:
+    """Store favorites in a folder that a sync client (OneDrive, Dropbox, ...) shares.
+
+    Nothing is lost: favorites already in the folder and favorites on this
+    computer are merged, and this computer's old local file is left untouched.
+    """
+    current = store.sync_folder()
+    dlg = ui.createFolderDialog()
+    dlg.title = 'Choose Sync Folder (for example a folder in OneDrive or Dropbox)'
+    if current and os.path.isdir(current):
+        dlg.initialDirectory = current
+    if dlg.showDialog() != adsk.core.DialogResults.DialogOK:
+        return False
+    folder = os.path.normpath(dlg.folder)
+    if current and _same_folder(current, folder):
+        _msg('Favorites already sync through this folder.')
+        return False
+
+    try:
+        local = store.load()
+        remote = store.read_file(os.path.join(folder, store.FILE))
+    except (OSError, ValueError) as e:
+        _msg(f"Couldn't read the favorites in that folder:\n{e}\n\nNothing was changed.")
+        return False
+
+    if remote is None:
+        merged, detail = local, f'Copied your {_count(len(local))} there.'
+    else:
+        merged = store.merge(remote, local)
+        detail = f'The folder now holds {_count(len(merged))}.'
+        if _ids(local) - _ids(remote) and _ids(remote) - _ids(local):
+            res = ui.messageBox(
+                f'That folder already has {_count(len(remote))}, and this computer has '
+                f'{_count(len(local))}.\n\nMerge them into one list ({_count(len(merged))})?\n\n'
+                "This computer's current list is kept as a backup in its own folder.",
+                TITLE, adsk.core.MessageBoxButtonTypes.YesNoButtonType,
+                adsk.core.MessageBoxIconTypes.QuestionIconType)
+            if res != adsk.core.DialogResults.DialogYes:
+                return False
+    try:
+        store.set_sync_folder(folder, merged)
+    except OSError as e:
+        _msg(f"Couldn't write to that folder:\n{e}\n\nNothing was changed.")
+        return False
+    log(f'Syncing favorites through {folder}')
+    _msg(f'Favorites now sync through:\n{folder}\n\n{detail}\n\n'
+         'Choose the same folder on your other computers. Changes made elsewhere '
+         'show up here within a few seconds.')
+    return True
+
+
+def stop_sync() -> bool:
+    """Go back to a local-only favorites file, keeping the current list."""
+    current = store.sync_folder()
+    if not current:
+        _msg('Favorites are not syncing.')
+        return False
+    res = ui.messageBox(
+        f'Stop syncing favorites through:\n{current}\n\n'
+        'This computer keeps a local copy of the current list. The shared file stays '
+        'in the folder for your other computers.',
+        TITLE, adsk.core.MessageBoxButtonTypes.YesNoButtonType,
+        adsk.core.MessageBoxIconTypes.QuestionIconType)
+    if res != adsk.core.DialogResults.DialogYes:
+        return False
+    try:
+        store.set_sync_folder(None, store.load())
+    except OSError as e:
+        _msg(f"Couldn't stop syncing:\n{e}\n\nNothing was changed.")
+        return False
+    log('Stopped syncing favorites')
     return True
 
 
@@ -413,6 +502,9 @@ _DEFERRED = {
     'addFolderById': add_folder_by_id,
     'remove': remove,
     'refresh': refresh_folder,
+    'chooseSync': lambda _a: choose_sync_folder(),
+    'stopSync': lambda _a: stop_sync(),
+    'reload': lambda _a: True,  # re-read favorites.json and rebuild the menus
     'browseOpen': browse_open,
     'browseInsert': browse_insert,
 }
