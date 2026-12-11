@@ -63,7 +63,8 @@ folder. Use *Refresh Folder Contents* to pick up new files.
 ### Sync between computers
 
 Choose **★ › Sync › Choose Sync Folder…** and pick a folder that OneDrive, Dropbox or a
-similar client shares between your computers. Do the same on each computer.
+similar client shares between your computers. Do the same on each computer. Syncing
+has been tested between a Windows PC and a Mac through OneDrive.
 
 - The first computer copies its favorites into the folder. If the folder already holds a
   different list, you're asked, then both lists are merged. Nothing is deleted, and the
@@ -94,8 +95,8 @@ Autodesk account that can reach the same hub.
   add-in can open files but not reveal where they live.
 - **Configured designs** can only be inserted as linked components, so the target design
   must be saved and in the same project.
-- Developed and tested on Fusion build 2706. Other builds should work but haven't been
-  tried.
+- Tested on Windows (Fusion build 2706) and macOS (build 2707). Other builds should work
+  but haven't been tried.
 
 ## Development
 
