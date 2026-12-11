@@ -2,6 +2,12 @@
 
 Autodesk Fusion add-in (Python, `adsk.core` / `adsk.fusion`) that adds a ★ Favorites dropdown for opening and inserting favorite cloud files and folders. See README.md for features and the file layout.
 
+## Working with the user
+
+- Commit and push only when the user asks, one at a time.
+- "Look into X but don't make changes yet" means investigate only.
+- The Fusion hub holds real customer files. The user checks real UI clicks themselves and reports back.
+
 ## Layout and install
 
 - The add-in itself is `FavoriteFiles/`. Fusion requires the folder name to match `FavoriteFiles.py` and `FavoriteFiles.manifest`, so don't rename one without the others.
